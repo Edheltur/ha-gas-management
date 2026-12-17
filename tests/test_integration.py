@@ -248,10 +248,21 @@ async def test_equipment_change_preserves_gas(
     assert float(hass.states.get(remaining).state) == remaining_before
     assert float(hass.states.get(fill).state) == remaining_before / 10
 
-    # An actual subsequent weighing replaces the compensated total.
-    await set_mass(hass, entry, ASSEMBLY_MASS, 5.8)
-    assert float(hass.states.get(remaining).state) == 1300
-    assert float(hass.states.get(fill).state) == 130
+    # Weighing after an equipment edit replaces (not adjusts) the compensated total.
+    # Choose a new measured value distinct from every compensated total above.
+    await set_mass(hass, entry, ASSEMBLY_MASS, 5.9)
+    assert float(hass.states.get(gross).state) == 5.9
+    assert float(hass.states.get(remaining).state) == 1400
+    assert float(hass.states.get(fill).state) == 140
+    assert await cylinder_store(hass, entry.entry_id).async_load() == {
+        EQUIPMENT_MASS: 0.5,
+        ASSEMBLY_MASS: 5.9,
+    }
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(gross).state) == 5.9
+    assert float(hass.states.get(remaining).state) == 1400
+    assert float(hass.states.get(fill).state) == 140
 
 
 @pytest.mark.parametrize("gross_before", [None, 4.2])
