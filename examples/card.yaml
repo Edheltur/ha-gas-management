@@ -1,0 +1,27 @@
+type: vertical-stack
+cards:
+  - type: tile
+    entity: sensor.co2_fill_level
+    name: Баллон CO₂
+    icon: mdi:gas-cylinder
+    features:
+      - type: bar-gauge
+        min: 0
+        max: 100
+        segments:
+          - from: 0
+            color: "#db4437"
+          - from: 10
+            color: "#ffa600"
+          - from: 25
+            color: "#43a047"
+  - type: entities
+    show_header_toggle: false
+    entities:
+      - entity: sensor.co2_gas_remaining
+        name: Остаток газа
+      - type: divider
+      - entity: number.co2_equipment_weight
+        name: Вес оснастки
+      - entity: number.co2_total_weight
+        name: Общий вес
