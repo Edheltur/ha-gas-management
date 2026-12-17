@@ -16,7 +16,7 @@ from .const import (
 )
 
 MASS_ICONS = {
-    EQUIPMENT_MASS: "mdi:gauge",
+    EQUIPMENT_MASS: "mdi:wrench",
     ASSEMBLY_MASS: "mdi:weight",
 }
 

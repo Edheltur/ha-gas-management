@@ -62,6 +62,7 @@ class RemainingGasSensor(CylinderSensor):
     """Remaining gas mass in grams."""
 
     _attr_translation_key = "gas_remaining"
+    _attr_icon = "mdi:weight-gram"
     _attr_device_class = SensorDeviceClass.WEIGHT
     _attr_native_unit_of_measurement = UnitOfMass.GRAMS
     _attr_suggested_unit_of_measurement = UnitOfMass.GRAMS
@@ -75,6 +76,7 @@ class FillLevelSensor(CylinderSensor):
     """Percentage of the nominal fill mass."""
 
     _attr_translation_key = "fill_level"
+    _attr_icon = "mdi:percent"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_suggested_display_precision = 1
 

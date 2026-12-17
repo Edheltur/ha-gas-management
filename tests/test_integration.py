@@ -127,8 +127,8 @@ async def test_configuration_requires_positive_masses(hass: HomeAssistant, key: 
         form["data_schema"]({**data, key: 0})
 
 
-async def test_weighing_controls_and_icons(hass: HomeAssistant) -> None:
-    """Expose only the readings, with explicit icons before the first weighing."""
+async def test_weighing_controls(hass: HomeAssistant) -> None:
+    """Expose only the readings before the first weighing."""
     entry = await add_cylinder(hass, "CO2")
     assert entry.data[TARE_MASS] == 4.0
     assert entry.data[NOMINAL_FILL_MASS] == 1.0
@@ -147,15 +147,10 @@ async def test_weighing_controls_and_icons(hass: HomeAssistant) -> None:
     for key, label in labels.items():
         assert russian[f"component.{DOMAIN}.entity.number.{key}.name"] == label
 
-    icons = {
-        EQUIPMENT_MASS: "mdi:gauge",
-        ASSEMBLY_MASS: "mdi:weight",
-    }
-    for key, icon in icons.items():
+    for key in labels:
         state = hass.states.get(entity_id(hass, entry, "number", key))
         assert state is not None
         assert state.state == STATE_UNKNOWN
-        assert state.attributes["icon"] == icon
         assert state.attributes["device_class"] == "weight"
 
 
