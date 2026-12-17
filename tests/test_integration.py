@@ -1,6 +1,7 @@
 """Test the config flow and entity lifecycle through Home Assistant."""
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import probatio
 import pytest
@@ -8,6 +9,7 @@ from homeassistant.config_entries import SOURCE_USER, ConfigEntry
 from homeassistant.const import ATTR_ENTITY_ID, CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -209,30 +211,129 @@ async def test_calculate_from_manual_edits(hass: HomeAssistant) -> None:
     assert float(hass.states.get(fill).state) == 20
 
 
-async def test_equipment_change_requires_new_weighing(hass: HomeAssistant) -> None:
+@pytest.mark.parametrize(
+    ("gross_before", "remaining_before"),
+    [(5.8, 1500), (4.3, 0), (4.301, 1)],
+)
+async def test_equipment_change_preserves_gas(
+    hass: HomeAssistant, gross_before: float, remaining_before: int
+) -> None:
+    """Keep the inventory unchanged when equipment is added or removed."""
     entry = await add_cylinder(hass, "CO2")
     gross = entity_id(hass, entry, "number", ASSEMBLY_MASS)
     remaining = entity_id(hass, entry, "sensor", "gas_remaining")
     fill = entity_id(hass, entry, "sensor", "fill_level")
 
-    await set_mass(hass, entry, ASSEMBLY_MASS, 5.8)
+    # The first equipment entry completes the initial weighing, even if gross was entered first.
+    await set_mass(hass, entry, ASSEMBLY_MASS, gross_before)
     await set_mass(hass, entry, EQUIPMENT_MASS, 0.3)
-    await set_mass(hass, entry, EQUIPMENT_MASS, 0.3)
-    assert float(hass.states.get(remaining).state) == 1500
+    assert float(hass.states.get(gross).state) == gross_before
 
+    for equipment in (0.5, 0.5, 0, 0.3):
+        expected_gross = round(gross_before + equipment - 0.3, 3)
+        await set_mass(hass, entry, EQUIPMENT_MASS, equipment)
+        assert float(hass.states.get(gross).state) == expected_gross
+        assert float(hass.states.get(remaining).state) == remaining_before
+        assert float(hass.states.get(fill).state) == remaining_before / 10
+        assert await cylinder_store(hass, entry.entry_id).async_load() == {
+            EQUIPMENT_MASS: equipment,
+            ASSEMBLY_MASS: expected_gross,
+        }
+
+    # Reload an adjusted pair, not only the original weighing.
     await set_mass(hass, entry, EQUIPMENT_MASS, 0.5)
-    assert hass.states.get(gross).state == STATE_UNKNOWN
-    assert hass.states.get(remaining).state == STATE_UNAVAILABLE
-    assert hass.states.get(fill).state == STATE_UNAVAILABLE
-    assert await cylinder_store(hass, entry.entry_id).async_load() == {EQUIPMENT_MASS: 0.5}
-
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get(gross).state == STATE_UNKNOWN
-    assert hass.states.get(remaining).state == STATE_UNAVAILABLE
+    assert float(hass.states.get(gross).state) == round(gross_before + 0.2, 3)
+    assert float(hass.states.get(remaining).state) == remaining_before
+    assert float(hass.states.get(fill).state) == remaining_before / 10
+
+    # Weighing after an equipment edit replaces (not adjusts) the compensated total.
+    # Choose a new measured value distinct from every compensated total above.
+    await set_mass(hass, entry, ASSEMBLY_MASS, 5.9)
+    assert float(hass.states.get(gross).state) == 5.9
+    assert float(hass.states.get(remaining).state) == 1400
+    assert float(hass.states.get(fill).state) == 140
+    assert await cylinder_store(hass, entry.entry_id).async_load() == {
+        EQUIPMENT_MASS: 0.5,
+        ASSEMBLY_MASS: 5.9,
+    }
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(gross).state) == 5.9
+    assert float(hass.states.get(remaining).state) == 1400
+    assert float(hass.states.get(fill).state) == 140
+
+
+@pytest.mark.parametrize("gross_before", [None, 4.2])
+async def test_equipment_change_without_valid_weighing(
+    hass: HomeAssistant, gross_before: float | None
+) -> None:
+    """Do not invent a new total from a missing or inconsistent old weighing."""
+    entry = await add_cylinder(hass, "CO2")
+    await set_mass(hass, entry, EQUIPMENT_MASS, 0.3)
+    if gross_before is not None:
+        await set_mass(hass, entry, ASSEMBLY_MASS, gross_before)
+    await set_mass(hass, entry, EQUIPMENT_MASS, 0.5)
+
+    assert hass.states.get(entity_id(hass, entry, "number", ASSEMBLY_MASS)).state == STATE_UNKNOWN
+    for key in ("gas_remaining", "fill_level"):
+        assert hass.states.get(entity_id(hass, entry, "sensor", key)).state == STATE_UNAVAILABLE
+    assert await cylinder_store(hass, entry.entry_id).async_load() == {EQUIPMENT_MASS: 0.5}
     await set_mass(hass, entry, ASSEMBLY_MASS, 5.8)
-    assert float(hass.states.get(remaining).state) == 1300
-    assert float(hass.states.get(fill).state) == 130
+    assert float(hass.states.get(entity_id(hass, entry, "sensor", "gas_remaining")).state) == 1300
+
+
+async def test_equipment_change_rejects_total_out_of_range(hass: HomeAssistant) -> None:
+    """Reject the entire edit rather than clamp or partially save the pair."""
+    entry = await add_cylinder(hass, "CO2")
+    await set_mass(hass, entry, EQUIPMENT_MASS, 0)
+    await set_mass(hass, entry, ASSEMBLY_MASS, 1000)
+    before = entry.runtime_data.masses
+    with pytest.raises(HomeAssistantError, match="Adjusted total weight is out of range"):
+        await set_mass(hass, entry, EQUIPMENT_MASS, 0.001)
+    assert entry.runtime_data.masses == before
+    assert await cylinder_store(hass, entry.entry_id).async_load() == {
+        EQUIPMENT_MASS: 0,
+        ASSEMBLY_MASS: 1000,
+    }
+    assert float(hass.states.get(entity_id(hass, entry, "number", EQUIPMENT_MASS)).state) == 0
+    assert float(hass.states.get(entity_id(hass, entry, "number", ASSEMBLY_MASS)).state) == 1000
+
+
+async def test_equipment_compensation_save_failure(
+    hass: HomeAssistant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Publish neither half of the compensation when persistence fails."""
+    entry = await add_cylinder(hass, "CO2")
+    await set_mass(hass, entry, EQUIPMENT_MASS, 0.3)
+    await set_mass(hass, entry, ASSEMBLY_MASS, 5.8)
+    before = entry.runtime_data.masses
+    ids = [
+        entity_id(hass, entry, platform, key)
+        for platform, key in (
+            ("number", EQUIPMENT_MASS),
+            ("number", ASSEMBLY_MASS),
+            ("sensor", "gas_remaining"),
+            ("sensor", "fill_level"),
+        )
+    ]
+    states = [hass.states.get(identifier) for identifier in ids]
+    save = AsyncMock(return_value=None)
+    monkeypatch.setattr(entry.runtime_data._store, "async_save", save)
+
+    # Same value does not write anything; a silent Store failure must not publish a change.
+    await set_mass(hass, entry, EQUIPMENT_MASS, 0.3)
+    save.assert_not_awaited()
+    with pytest.raises(HomeAssistantError, match="Could not save the cylinder measurements"):
+        await set_mass(hass, entry, EQUIPMENT_MASS, 0.5)
+    save.assert_awaited_once_with({EQUIPMENT_MASS: 0.5, ASSEMBLY_MASS: 6.0})
+    assert entry.runtime_data.masses == before
+    assert [hass.states.get(identifier) for identifier in ids] == states
+    assert await cylinder_store(hass, entry.entry_id).async_load() == {
+        EQUIPMENT_MASS: 0.3,
+        ASSEMBLY_MASS: 5.8,
+    }
 
 
 async def test_storage_reload_and_removal(hass: HomeAssistant) -> None:

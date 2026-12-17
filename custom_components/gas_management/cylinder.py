@@ -1,6 +1,7 @@
 """Runtime data and persistent measurements for a single cylinder."""
 
 from asyncio import Lock
+from decimal import Decimal
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
@@ -8,7 +9,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.storage import Store
 
-from .calculation import normalize_mass_kg
+from .calculation import gas_remaining_kg, normalize_mass_kg
 from .const import ASSEMBLY_MASS, DOMAIN, EDITABLE_MASS_KEYS, EQUIPMENT_MASS, GAS_CO2
 
 STORAGE_VERSION = 1
@@ -64,8 +65,24 @@ class Cylinder:
             if self._readings.get(key) == mass:
                 return
             updated = {**self._readings, key: mass}
-            if key == EQUIPMENT_MASS and key in self._readings:
-                updated.pop(ASSEMBLY_MASS, None)
+            if (
+                key == EQUIPMENT_MASS
+                and key in self._readings
+                and ASSEMBLY_MASS in self._readings
+            ):
+                if gas_remaining_kg(self.masses) is None:
+                    # An inconsistent previous weighing cannot be carried forward.
+                    updated.pop(ASSEMBLY_MASS)
+                else:
+                    gross = (
+                        Decimal(str(self._readings[ASSEMBLY_MASS]))
+                        + Decimal(str(mass))
+                        - Decimal(str(self._readings[key]))
+                    )
+                    adjusted = normalize_mass_kg(float(gross))
+                    if adjusted is None:
+                        raise HomeAssistantError("Adjusted total weight is out of range")
+                    updated[ASSEMBLY_MASS] = adjusted
             await self._store.async_save(updated)
             # Home Assistant's Store logs certain write errors instead of raising them.
             if await self._store.async_load() != updated:
